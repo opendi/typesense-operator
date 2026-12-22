@@ -1,4 +1,5 @@
 controllerManager:
+  affinity: {}
   manager:
     args:
     - --metrics-bind-address=:8443
@@ -12,7 +13,7 @@ controllerManager:
         - ALL
     image:
       repository: quay.io/akyriako/typesense-operator
-      tag: 0.4.2
+      tag: 0.5.0-rc.2
     imagePullPolicy: IfNotPresent
     resources:
       limits:
@@ -21,11 +22,12 @@ controllerManager:
       requests:
         cpu: 10m
         memory: 64Mi
+  nodeSelector: {}
   podSecurityContext:
     runAsNonRoot: true
   replicas: 1
-  serviceAccount:
-    annotations: {}
+  tolerations: []
+  topologySpreadConstraints: []
 imagePullSecrets: []
 installCRD: true
 kubernetesClusterDomain: cluster.local
@@ -36,3 +38,8 @@ metricsService:
     protocol: TCP
     targetPort: 8443
   type: ClusterIP
+serviceAccount:
+  annotations: {}
+  automount: true
+  create: true
+  name: ""
