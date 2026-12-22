@@ -556,6 +556,22 @@ func (r *TypesenseClusterReconciler) PurgeStatefulSetPods(ctx context.Context, s
 	return nil
 }
 
+// podStartupGracePeriod is how long a new pod may take before the operator
+// intervenes: one reconciliation interval plus the termination grace period.
+func podStartupGracePeriod(sts *appsv1.StatefulSet) time.Duration {
+	terminationGracePeriod := int64(30)
+	if sts.Spec.Template.Spec.TerminationGracePeriodSeconds != nil {
+		terminationGracePeriod = *sts.Spec.Template.Spec.TerminationGracePeriodSeconds
+	}
+
+	return reconcileRequeuePeriod + time.Duration(terminationGracePeriod)*time.Second
+}
+
+// GetUnscheduledPods returns the pods that are still unschedulable after the
+// startup grace period. Younger pods are left alone, because an autoscaler may
+// still be starting a node for them. Deleting them would also feed the pod
+// watch: every delete and create triggers the next reconciliation, which would
+// delete the replacement again.
 func (r *TypesenseClusterReconciler) GetUnscheduledPods(ctx context.Context, sts *appsv1.StatefulSet) ([]*corev1.Pod, error) {
 	labelSelector := labels.SelectorFromSet(sts.Spec.Selector.MatchLabels)
 
@@ -568,8 +584,14 @@ func (r *TypesenseClusterReconciler) GetUnscheduledPods(ctx context.Context, sts
 		return nil, err
 	}
 
+	gracePeriod := podStartupGracePeriod(sts)
+
 	unscheduledPods := make([]*corev1.Pod, 0, len(pods.Items))
 	for _, pod := range pods.Items {
+		if time.Since(pod.CreationTimestamp.Time) < gracePeriod {
+			continue
+		}
+
 		if pod.Status.Phase == corev1.PodPending {
 			for _, cond := range pod.Status.Conditions {
 				if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && cond.Reason == corev1.PodReasonUnschedulable {
@@ -672,12 +694,7 @@ func (r *TypesenseClusterReconciler) hasPodsInStartupGracePeriod(ctx context.Con
 		return false, err
 	}
 
-	terminationGracePeriod := int64(30)
-	if sts.Spec.Template.Spec.TerminationGracePeriodSeconds != nil {
-		terminationGracePeriod = *sts.Spec.Template.Spec.TerminationGracePeriodSeconds
-	}
-
-	gracePeriod := reconcileRequeuePeriod + time.Duration(terminationGracePeriod)*time.Second
+	gracePeriod := podStartupGracePeriod(sts)
 	hasRestarted := func(status corev1.ContainerStatus) bool {
 		return status.RestartCount > 0
 	}
