@@ -125,7 +125,7 @@ func (r *TypesenseClusterReconciler) ReconcileQuorum(ctx context.Context, ts *ts
 			return ConditionReasonQuorumNotReadyWaitATerm, 0, nil
 		}
 
-		return r.downgradeQuorum(ctx, ts, quorum.NodesListConfigMap, stsObjectKey, sts.Status.ReadyReplicas, int32(quorum.MinRequiredNodes))
+		return r.downgradeQuorum(ctx, ts, quorum.NodesListConfigMap, stsObjectKey, sts.Status.ReadyReplicas, nodesStatus)
 	}
 
 	clusterNeedsAttention := false
@@ -188,13 +188,21 @@ func (r *TypesenseClusterReconciler) ReconcileQuorum(ctx context.Context, ts *ts
 		// gets a new IP, the nodes ConfigMap is rewritten and every pod is
 		// force-patched, which briefly leaves the cluster without a leader. That
 		// resolves on its own and must not trigger a destructive downgrade, so
-		// only downscale once the deadlock has persisted past the grace period.
-		if !r.recordDeadlock(quorumKey(ts)) {
+		// only downscale once the deadlock has persisted past the grace period,
+		// and give a node that is still loading its data the time to finish.
+		persisted, deadlockAge := r.recordDeadlock(quorumKey(ts))
+		if !persisted {
 			r.logger.Info("election deadlock observed, waiting before downgrading quorum", "gracePeriod", quorumDowngradeGracePeriod)
 			return ConditionReasonQuorumNotReadyWaitATerm, 0, nil
 		}
 
-		return r.downgradeQuorum(ctx, ts, quorum.NodesListConfigMap, stsObjectKey, int32(healthyNodes), int32(minRequiredNodes))
+		survivor := fmt.Sprintf("%s-%d", fmt.Sprintf(ClusterStatefulSet, ts.Name), 0)
+		if wait, reason := shouldWaitForNodes(nodesStatus, survivor, deadlockAge); wait {
+			r.logger.Info("election deadlock persists, not downgrading quorum yet", "reason", reason, "deadlockAge", deadlockAge.String(), "maxWait", nodeLoadingGracePeriod.String())
+			return ConditionReasonQuorumNotReadyWaitATerm, 0, nil
+		}
+
+		return r.downgradeQuorum(ctx, ts, quorum.NodesListConfigMap, stsObjectKey, int32(healthyNodes), nodesStatus)
 	}
 
 	// Any other cluster status means the deadlock (if there was one) has cleared.
@@ -249,7 +257,8 @@ func (r *TypesenseClusterReconciler) downgradeQuorum(
 	ts *tsv1alpha1.TypesenseCluster,
 	cm *v1.ConfigMap,
 	stsObjectKey client.ObjectKey,
-	healthyNodes, minRequiredNodes int32,
+	healthyNodes int32,
+	nodesStatus map[string]NodeStatus,
 ) (ConditionQuorum, int, error) {
 	//r.logger.Info("downgrading quorum")
 	r.logger.V(debugLevel).Info("scaling statefulset", "sts", stsObjectKey.Name, "triggers", QuorumDowngraded)
@@ -259,6 +268,10 @@ func (r *TypesenseClusterReconciler) downgradeQuorum(
 		return ConditionReasonQuorumNotReady, 0, err
 	}
 
+	// Decided before scaling: the majority has to come from the replicas the
+	// StatefulSet is meant to have, not from the ones that are left.
+	purge := shouldPurgePods(healthyNodes, ptr.Deref[int32](sts.Spec.Replicas, 1), nodesStatus)
+
 	desiredReplicas := int32(1)
 
 	err = r.ScaleStatefulSet(ctx, stsObjectKey, desiredReplicas)
@@ -266,7 +279,7 @@ func (r *TypesenseClusterReconciler) downgradeQuorum(
 		return ConditionReasonQuorumNotReady, 0, err
 	}
 
-	if healthyNodes == 0 && minRequiredNodes == 1 {
+	if purge {
 		r.logger.Info("purging quorum")
 
 		err = r.PurgeStatefulSetPods(ctx, sts, ts)
