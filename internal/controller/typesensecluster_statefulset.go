@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -86,7 +87,7 @@ func (r *TypesenseClusterReconciler) ReconcileStatefulSet(ctx context.Context, t
 				}
 
 				update, scaleOnly, triggers := r.shouldUpdateStatefulSet(sts, desiredSts, ts)
-				if update && !scaleOnly {
+				if update {
 					oldImage := getImageTag(sts.Spec.Template.Spec.Containers[0].Image)
 					newImage := getImageTag(desiredSts.Spec.Template.Spec.Containers[0].Image)
 					if oldImage != newImage {
@@ -121,7 +122,7 @@ func (r *TypesenseClusterReconciler) ReconcileStatefulSet(ctx context.Context, t
 
 					r.logLagThresholds(updatedSts)
 					return updatedSts, true, nil
-				} else if !update && scaleOnly {
+				} else if scaleOnly {
 					r.logger.V(debugLevel).Info("scaling statefulset", "sts", sts.Name, "triggers", triggers)
 
 					size := ts.Spec.Replicas
@@ -555,6 +556,22 @@ func (r *TypesenseClusterReconciler) PurgeStatefulSetPods(ctx context.Context, s
 	return nil
 }
 
+// podStartupGracePeriod is how long a new pod may take before the operator
+// intervenes: one reconciliation interval plus the termination grace period.
+func podStartupGracePeriod(sts *appsv1.StatefulSet) time.Duration {
+	terminationGracePeriod := int64(30)
+	if sts.Spec.Template.Spec.TerminationGracePeriodSeconds != nil {
+		terminationGracePeriod = *sts.Spec.Template.Spec.TerminationGracePeriodSeconds
+	}
+
+	return reconcileRequeuePeriod + time.Duration(terminationGracePeriod)*time.Second
+}
+
+// GetUnscheduledPods returns the pods that are still unschedulable after the
+// startup grace period. Younger pods are left alone, because an autoscaler may
+// still be starting a node for them. Deleting them would also feed the pod
+// watch: every delete and create triggers the next reconciliation, which would
+// delete the replacement again.
 func (r *TypesenseClusterReconciler) GetUnscheduledPods(ctx context.Context, sts *appsv1.StatefulSet) ([]*corev1.Pod, error) {
 	labelSelector := labels.SelectorFromSet(sts.Spec.Selector.MatchLabels)
 
@@ -567,8 +584,14 @@ func (r *TypesenseClusterReconciler) GetUnscheduledPods(ctx context.Context, sts
 		return nil, err
 	}
 
+	gracePeriod := podStartupGracePeriod(sts)
+
 	unscheduledPods := make([]*corev1.Pod, 0, len(pods.Items))
 	for _, pod := range pods.Items {
+		if time.Since(pod.CreationTimestamp.Time) < gracePeriod {
+			continue
+		}
+
 		if pod.Status.Phase == corev1.PodPending {
 			for _, cond := range pod.Status.Conditions {
 				if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && cond.Reason == corev1.PodReasonUnschedulable {
@@ -657,4 +680,32 @@ func (r *TypesenseClusterReconciler) GetFreshStatefulSet(ctx context.Context, st
 	}
 
 	return sts, nil
+}
+
+func (r *TypesenseClusterReconciler) hasPodsInStartupGracePeriod(ctx context.Context, sts *appsv1.StatefulSet) (bool, error) {
+	labelSelector := labels.SelectorFromSet(sts.Spec.Selector.MatchLabels)
+
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods, &client.ListOptions{
+		Namespace:     sts.Namespace,
+		LabelSelector: labelSelector,
+	}); err != nil {
+		r.logger.Error(err, "fetching pods: failed to list pods", "statefulset", sts.Name)
+		return false, err
+	}
+
+	gracePeriod := podStartupGracePeriod(sts)
+	hasRestarted := func(status corev1.ContainerStatus) bool {
+		return status.RestartCount > 0
+	}
+
+	for _, pod := range pods.Items {
+		if time.Since(pod.CreationTimestamp.Time) < gracePeriod &&
+			!slices.ContainsFunc(pod.Status.ContainerStatuses, hasRestarted) &&
+			!slices.ContainsFunc(pod.Status.InitContainerStatuses, hasRestarted) {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }

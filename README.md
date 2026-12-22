@@ -24,13 +24,54 @@
 
 ## ⚡ Get Started
 
+The Typesense Operator can be installed using Helm, making it easy to deploy and manage the Operator within your Kubernetes cluster.
+
+Choose one of the following installation methods to get started.
+
+> [!NOTE] 
+> Before installing the Typesense Kubernetes Operator, ensure that you have a running Kubernetes cluster, `kubectl` configured 
+> to communicate with it, and Helm installed on your local machine.
+
+### Option 1: Install from the Helm Repository
+
+The recommended way to install the Typesense Kubernetes Operator is through its official Helm chart repository. First, 
+add the repository and update your local Helm chart index. Then, install the operator into the dedicated namespace:
+
 ```bash
-# Install the Operator
+# Add the Helm repository
 helm repo add tyko https://akyriako.github.io/typesense-operator/
 helm repo update
 
+# Install the Operator
 helm upgrade --install typesense-operator tyko/typesense-operator -n typesense-system --create-namespace --reset-values
 ```
+
+Helm will automatically create the namespace if it does not already exist and deploy the Operator using the chart's default configuration.
+
+### Option 2: Install from the OCI Registry
+
+Alternatively, the Typesense Kubernetes Operator Helm chart is available as an OCI artifact through GitHub 
+Container Registry (GHCR):
+
+```bash
+# Install the Operator from the OCI registry
+helm upgrade --install typesense-operator oci://ghcr.io/akyriako/charts/typesense-operator --version <version> -n typesense-system --create-namespace --reset-values
+```
+
+> [!NOTE]
+> Replace `<version>` with the desired chart version.
+
+#### Verify the signature of the OCI chart</summary>
+
+Charts published to the OCI registry are signed with keyless [cosign](https://docs.sigstore.dev/cosign/) by the release workflow:
+
+```bash
+cosign verify ghcr.io/akyriako/charts/typesense-operator:<version> \
+  --certificate-identity https://github.com/akyriako/typesense-operator/.github/workflows/releases.yaml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+### Quick-start Examples
 
 <details>
 <summary>Quick example for Open Telekom Cloud CCE</summary>
@@ -252,8 +293,8 @@ Join the conversation:
 ## 📦 Project Status
 
 TyKO is an **independently maintained** project (not affiliated with Typesense, Inc.).
-- Latest version: **0.4.2**
-- Tested on: Kubernetes 1.35 (earliest 1.26), Typesense 30.0 (earliest 26.0)
+- Latest version: **0.5.0-rc.2**
+- Tested on: Kubernetes 1.37 (earliest 1.26), Typesense 30.2 (earliest 26.0)
 - Contributions welcome! See [FAQ](https://akyriako.github.io/typesense-operator-docs/docs/faq) and [Development](https://akyriako.github.io/typesense-operator-docs/docs/development)
 
 ## ⭐ Help us Grow
